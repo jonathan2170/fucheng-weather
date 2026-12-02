@@ -19,3 +19,27 @@
 | `src/weather/county-file.ts` | `c9499da0a436c271…` |
 | `src/weather/climate-normals.ts` | `9d44ba38773aa93a…` |
 | `src/weather/regions-data.json` | `45541a473d410fae…` |
+
+## Podcast（life #197／#201）
+
+來源：jonathan2170/fucheng-life @ 78ff266edf0876581b42bfb87b5c197a1e2aed11（life #201 合併：Podcast 首頁卡片與發布工具）。下列檔案**逐位元組照搬、路徑相同**（四個 `.ts` 的 import 本來就帶 `.ts`，
+不用改）；`show-file.ts` 是 App 讀檔用的同一個驗證器，兩邊必須逐字相同，App 那邊改了就要重新同步。`tests/podcast-publisher/*` 留在 fucheng-life（Vitest），這裡沒有測試執行器。
+
+| 檔案 | 來源 SHA-256 |
+|---|---|
+| `tools/podcast-publisher/config.json` | `22fed6015ae47216…` |
+| `tools/podcast-publisher/config.ts` | `c4292acf11a49911…` |
+| `tools/podcast-publisher/rss.ts` | `d26cb059656039d2…` |
+| `tools/podcast-publisher/publish.ts` | `a91830dfb187c002…` |
+| `tools/podcast-publisher/cli.ts` | `802417752ddbb28c…` |
+| `tools/podcast-publisher/restore.sh` | `d38c9be8f5f9d4a6…` |
+| `tools/podcast-publisher/README.md` | `966aa390c0426901…` |
+| `src/podcast/show-file.ts` | `8de21e92435d723f…` |
+
+`publish.yml` 依 life `tools/podcast-publisher/SYNC.md` 第 2 節加了三步（Podcast、失敗時還原、失敗時標紅），另外兩處照這個 repo 的發布方式調整：
+- `site/` 是 `git archive` 解出來的，不是 git 倉庫；`restore.sh` 要和「上一個提交」比對，所以 Podcast 之前先在 `site/` 建一個**只在這次執行裡**的提交（`base`），
+  還原時在 `site/` 裡執行 `restore.sh podcast/v1/`（只還原 `podcast/v1/`，這次的天氣檔不受影響）。
+- 發布步驟先刪掉那個本機提交（`rm -rf .git`）再 `git init`：site 分支照舊只有一個 commit。
+- Podcast 失敗不擋天氣檔：還原成功就照常發布（Podcast 維持上一版）、最後一步把這次執行標紅；**還原失敗＝那一步失敗，整個工作停止、這次不發布**。
+- 只連 `podcast.fuchengone.com`（`config.ts` 的 `FETCH_ALLOWED_HOSTS`），不用任何 secret。App 端開關 `PODCAST_NETWORK_ENABLED` 在 fucheng-life 仍是 `false`：發布成功不等於使用者看得到。
+
