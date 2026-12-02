@@ -1,5 +1,6 @@
 # 每小時抓中央氣象署鄉鎮預報 → 每個縣市一個靜態檔 → 推到 site 分支，由 GitHub Pages 以 weather.fuchengone.com 對外提供。
-# 程式來自 jonathan2170/fucheng-life 的 tools/weather-publisher（見 SYNC.md）；授權碼只在 Actions secret CWA_AUTHORIZATION。
+# 同一次也讀富程優活 Podcast 的 RSS → podcast/v1/（show.json＋版本化封面；life #197／#201）。
+# 程式來自 jonathan2170/fucheng-life 的 tools/weather-publisher、tools/podcast-publisher（見 SYNC.md）；授權碼只在 Actions secret CWA_AUTHORIZATION（Podcast 不用任何 secret）。
 # 只由排程與手動觸發：沒有 pull_request 觸發，fork 拿不到 secret。
 name: publish
 on:
@@ -38,6 +39,22 @@ jobs:
           set +e
           node --experimental-strip-types --no-warnings tools/weather-publisher/cli.ts
           echo "rc=$?" >> "$GITHUB_OUTPUT"
+      - name: 記下這一版的 site/（Podcast 失敗時只把 podcast/v1/ 還原成這一版）
+        # restore.sh 在 git 倉庫裡比對上一個提交；site/ 是 git archive 解出來的，先在本機建一個只在這次執行裡的提交（不推送）
+        run: |
+          git -C site init -q -b site
+          git -C site add -A
+          git -C site -c user.name=fucheng-weather -c user.email=fucheng-weather@users.noreply.github.com commit -q --allow-empty -m base
+      - name: Podcast（讀 RSS → podcast/v1/；失敗不擋天氣檔）
+        id: podcast
+        continue-on-error: true
+        env:
+          PODCAST_OUT_DIR: site
+        run: node --experimental-strip-types --no-warnings tools/podcast-publisher/cli.ts
+      - name: Podcast 失敗時還原 podcast/v1/（還原失敗＝這一步失敗，後面不發布）
+        if: steps.podcast.outcome == 'failure'
+        working-directory: site
+        run: bash ../tools/podcast-publisher/restore.sh podcast/v1/
       - name: 發布到 site 分支（只留一個 commit，不讓歷史每小時變大）
         # 0＝全部成功；1＝部分縣市保留上一版（成功的部分照樣發布）；2＝設定錯誤，什麼都沒產生，不發布
         if: steps.pub.outputs.rc == '0' || steps.pub.outputs.rc == '1'
@@ -47,9 +64,13 @@ jobs:
           echo "weather.fuchengone.com" > site/CNAME
           touch site/.nojekyll
           cd site
+          rm -rf .git                  # 上面「記下這一版」的本機提交不帶上去：site 分支照舊只有一個 commit
           git init -q -b site
           git add -A
           git -c user.name=fucheng-weather -c user.email=fucheng-weather@users.noreply.github.com commit -qm "weather $(date -u +%Y-%m-%dT%H:%MZ)"
           git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" site
+      - name: Podcast 失敗時標紅（天氣照常發布；GitHub 會寄通知）
+        if: steps.podcast.outcome == 'failure'
+        run: exit 1
       - name: 結果（非 0 時讓這次執行標成失敗，GitHub 會寄通知）
         run: exit "${{ steps.pub.outputs.rc }}"
