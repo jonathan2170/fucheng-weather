@@ -11,6 +11,7 @@ import { buildJobs } from './build.ts';
 import { COUNTY_FILE_FORMAT, COUNTY_FILE_FORMAT_V2, type CountyFileFormat } from '../../src/weather/config.ts';
 import { ENV_API_KEY, ENV_FILE_FORMAT, ENV_OUT_DIR, ENV_REGIONS_FILE } from './config.ts';
 import { runClimate, type StationCoordinates } from './climate.ts';
+import { runOutlook } from './outlook.ts';
 import { isUsableApiKey, redact, runPublish, type FetchLike } from './publish.ts';
 
 export interface CliDeps {
@@ -69,6 +70,9 @@ export async function main(env: Record<string, string | undefined>, deps: CliDep
     // 氣候統計：十年才更新，檔案新就不連網；失敗只保留上一版，與縣市預報同樣讓結束碼為 1
     const climate = await runClimate({ apiKey, outDir: path.resolve(env[ENV_OUT_DIR] || 'out'), fetchImpl: deps.fetchImpl ?? ((url, init) => fetch(url, init)), now: deps.now, sleep: deps.sleep, coordinates: deps.climateCoordinates });
     log(climate.status === 'kept' ? `FAIL climate ${climate.error}：${climate.detail}（保留上一版 generatedAt=${climate.generatedAt ?? '無'}）` : `OK   climate ${climate.status} generatedAt=${climate.generatedAt}`);
+    // 未來一週提醒：兩個資料集各自成敗，失敗那一半沿用上一版；不影響縣市檔，也不改結束碼
+    const outlook = await runOutlook({ apiKey, outDir: path.resolve(env[ENV_OUT_DIR] || 'out'), fetchImpl: deps.fetchImpl ?? ((url, init) => fetch(url, init)), now: deps.now, sleep: deps.sleep });
+    log(`${outlook.forecast && outlook.warnings ? 'OK  ' : 'FAIL'} outlook 一週預報=${outlook.forecast ? '更新' : '沿用'} 警特報=${outlook.warnings ? '更新' : '沿用'}${outlook.details.map((d) => `；${d}`).join('')}`);
     return report.ok && climate.status !== 'kept' ? 0 : 1;
   } catch (error) {
     // 執行中才出錯（例如寫 status.json 失敗）：縣市檔可能已經更新，不是「什麼都沒做」
