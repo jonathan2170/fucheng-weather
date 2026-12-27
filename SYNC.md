@@ -4,6 +4,8 @@
 
 2026-12-27 加「未來一週提醒」：來源 fucheng-life @ 70a5442fb58bbf3e2f21ea36d695a876335d0c4b（分支 `claude/weather-care`），新增 `outlook.ts` 兩個檔，更新 cli／config／publish／FIELD-MAP。
 
+2026-12-27 再同步 `src/weather/outlook.ts` 與 `tools/weather-publisher/outlook.ts`（只有註解不同）：來源 fucheng-life @ e9c12afd703b1e9cc75db03c4fa5c634d1d54608（#361）。只改 App 與推播用的講法和提醒規則；讀檔與檢查的部分沒變，發布出來的檔案一樣。
+
 下列檔案自來源複製，只改了相對 import 的副檔名（補 `.ts`）。來源更新時以同樣方式重新複製，並更新本表。
 
 | 檔案 | 來源 SHA-256（未改副檔名前） |
@@ -21,8 +23,8 @@
 | `src/weather/county-file.ts` | `c9499da0a436c271…` |
 | `src/weather/climate-normals.ts` | `9d44ba38773aa93a…` |
 | `src/weather/regions-data.json` | `45541a473d410fae…` |
-| `tools/weather-publisher/outlook.ts` | `0e23a44df0e05a5f…` |
-| `src/weather/outlook.ts` | `fa75383a6b3bfa84…` |
+| `tools/weather-publisher/outlook.ts` | `21e2b2426681d52a…` |
+| `src/weather/outlook.ts` | `bc1470d1dd6213c4…` |
 
 ## Podcast（life #197／#201）
 
