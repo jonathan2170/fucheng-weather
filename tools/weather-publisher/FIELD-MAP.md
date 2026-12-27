@@ -77,3 +77,17 @@
   - ⚠ **測站基本資料的回應鍵名尚未實測**（OpenAPI 規格沒有回應欄位定義；本環境也沒有授權碼）。`STATION_FIELDS`（config.ts）是暫定值：`records.data.stationStatus.station[]`、`StationID`、`StationLatitude`、`StationLongitude`。對不上時 `format` 失敗，log 會印 records 的鍵名結構（不含數值），照結構改 `STATION_FIELDS` 即可。
 - 缺值（`"-"`、空字串、`X`、`-99` 以下）：該測站只要有一個月缺值就整站略過，不補洞；全部測站都略過 → `coverage` 失敗。要素整個消失（欄位改名）→ `format` 失敗。數值（含高低溫關係）或已提供的座標超出合理範圍 → `range` 失敗；這些檢查在略過判定之前，被略過的測站也一併檢查。未通過 App 端解析器 → `range` 失敗。
 - 沒有「降雨日數」：月平均資料只有降水量。App 端 `rainDays` 一律 0，雨天相關建議維持關閉（保守預設）。
+
+## 未來一週提醒（方綸 2026-12-27；`outlook.ts` → `v1/outlook.json`）
+
+給今日頁「溫馨提醒」用：全臺灣同一份、只到縣市。格式與判斷規則在 `src/weather/outlook.ts`（`fucheng-outlook/1`）。
+
+| 欄位 | 來源 | 彙整 |
+|---|---|---|
+| `forecast.counties[].days[].min`／`max` | `F-D0047-091`（臺灣未來一週，縣市）的 最低溫度 `MinTemperature`／最高溫度 `MaxTemperature` | 每 12 小時一段；跨夜那段的最低溫算在結束的那天，最高溫只看 18 時以前開始的。資料只有「現在以後」的時段，所以每一段都存在 `v1/outlook-parts.json`（發布端自己接續用，App 不讀）：還在新資料裡的一律用新的，已經過去的時段留兩天，供今天的最低最高溫與「降了幾度」使用 |
+| `days[].rain` | 同上，12小時降雨機率 `ProbabilityOfPrecipitation`（只有前幾天有） | 當天最大；要素不存在就省略 |
+| `warnings.items[]` | `W-C0033-001`（各縣市目前的警特報）`records.location[].hazardConditions.hazards[].{info.phenomena,info.significance,validTime}` | 名稱＝現象＋「特報／警報」；時間沒有時區時照臺灣時間 |
+
+- 兩個資料集各自成敗：失敗那一半沿用上一版與它原本的 `fetchedAt`；App 端預報超過 36 小時、警特報超過 6 小時就不顯示。
+- 在縣市檔都寫完之後才跑；失敗只寫在執行記錄（`FAIL outlook …`），**不改結束碼**、不影響縣市檔。
+- ⚠ `F-D0047-091` 的縣市層級名稱與 `W-C0033-001` 的鍵名還沒用真的授權碼實測；結構不符時不發出、記錄裡印出鍵名（不含內容），照它改這一節與 `outlook.ts`。

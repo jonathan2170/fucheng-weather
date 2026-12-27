@@ -19,6 +19,12 @@ export const ENV_FILE_FORMAT = 'WEATHER_FILE_FORMAT';
 
 export const OUTPUT_SUBDIR = 'v1';
 export const STATUS_FILE = 'status.json';
+/** 未來一週提醒用的檔（outlook.ts）與它的兩個資料集：臺灣未來一週（縣市）、各縣市目前的警特報 */
+export const OUTLOOK_FILE = 'outlook.json';
+/** 發布端自己接續用的時段資料（App 不讀） */
+export const OUTLOOK_PARTS_FILE = 'outlook-parts.json';
+export const WEEK_COUNTRY_DATASET_ID = 'F-D0047-091';
+export const WARNING_DATASET_ID = 'W-C0033-001';
 export const STATUS_FORMAT = 'fucheng-weather-status/1';
 
 /** 單一縣市檔壓縮後上限（0-05 驗收：小於五十千位元組）；超過視為異常，不發布 */
