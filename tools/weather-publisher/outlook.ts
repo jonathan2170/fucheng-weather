@@ -38,12 +38,20 @@ const values = (points: Point[], where: string, dateOf: (p: Point) => number): M
   return out;
 };
 
-/** 每 12 小時一段 → 每天最低、最高：最低溫多半在清晨，跨夜那一段算在結束的那天；最高溫算在開始的那天 */
-export function weekDays(max: Point[], min: Point[], rain: Point[], where: string): OutlookDay[] {
+/**
+ * 每 12 小時一段 → 每天最低、最高：最低溫多半在清晨，跨夜那一段算在結束的那天；最高溫算在開始的那天。
+ * 晚上更新時資料集已經沒有今天白天那一段：缺的欄位用上一版裡今天那一天（old）補，新拿到的（例如今晚的降雨機率）照用。
+ */
+export function weekDays(max: Point[], min: Point[], rain: Point[], where: string, old?: OutlookDay): OutlookDay[] {
   const highs = values(max.filter((p) => new Date(p.start + 8 * HOUR).getUTCHours() < 18), `${where} 最高溫度`, (p) => p.start);
   const lows = values(min, `${where} 最低溫度`, (p) => p.end - 1);
   const rains = values(rain, `${where} 降雨機率`, (p) => p.start);
-  return [...highs.keys()].filter((d) => lows.has(d)).sort().slice(0, 8).map((date) => {
+  if (old) {
+    if (!highs.has(old.date)) highs.set(old.date, [old.max]);
+    lows.set(old.date, [...(lows.get(old.date) ?? []), old.min]);
+    if (old.rain !== undefined) rains.set(old.date, [...(rains.get(old.date) ?? []), old.rain]);
+  }
+  return [...highs.keys()].filter((d) => lows.has(d)).sort().map((date) => {
     const hi = Math.max(...(highs.get(date) as number[]));
     const lo = Math.min(...(lows.get(date) as number[]));
     const wet = rains.get(date);
@@ -56,7 +64,8 @@ const codeOf = (name: string): string | undefined => {
   return Object.keys(OUTLOOK_COUNTIES).find((c) => OUTLOOK_COUNTIES[c][0] === plain);
 };
 
-export function readWeek(payload: unknown, now: Date): OutlookCounty[] {
+/** previous：上一版的預報。拿它的前兩天（隔天早上才比得出降了幾度）和今天（晚上更新時補白天） */
+export function readWeek(payload: unknown, now: Date, previous?: readonly OutlookCounty[]): OutlookCounty[] {
   const country = COUNTRY_NAMES.find((n) => (payload as { records?: { Locations?: { LocationsName?: unknown }[] } })?.records?.Locations?.[0]?.LocationsName === n) ?? COUNTRY_NAMES[0];
   const temps = readDataset(payload, country, SPECS);
   let rains: ReturnType<typeof readDataset> | undefined;
@@ -70,9 +79,10 @@ export function readWeek(payload: unknown, now: Date): OutlookCounty[] {
   for (const [name, el] of temps) {
     const code = codeOf(name);
     if (!code) continue;
-    const days = weekDays(el.get('max') ?? [], el.get('min') ?? [], rains?.get(name)?.get('rain') ?? [], name).filter((d) => d.date >= today);
+    const kept = previous?.find((c) => c.code === code)?.days ?? [];
+    const days = weekDays(el.get('max') ?? [], el.get('min') ?? [], rains?.get(name)?.get('rain') ?? [], name, kept.find((d) => d.date === today)).filter((d) => d.date >= today).slice(0, 8);
     if (days.length < MIN_DAYS) throw new PublisherError('coverage', `${name} 只有 ${days.length} 天一週預報`);
-    out.push({ code, days });
+    out.push({ code, days: [...kept.filter((d) => d.date < today && Date.parse(today) - Date.parse(d.date) <= 2 * 24 * HOUR), ...days] });
   }
   if (out.length !== Object.keys(OUTLOOK_COUNTIES).length) throw new PublisherError('mismatch', `一週預報只有 ${out.length} 個縣市`);
   return out.sort((a, b) => (a.code < b.code ? -1 : 1));
@@ -106,8 +116,11 @@ export function readWarnings(payload: unknown): OutlookWarning[] {
     const code = codeOf(loc.locationName);
     if (!code) continue;
     counties += 1;
+    // 只認得已知的「沒有特報」寫法：null、{}、{hazards: null 或 []}；其他沒看過的結構（例如鍵名改了）拒絕，免得把有特報當成沒有
+    if (loc.hazardConditions !== null && !isRecord(loc.hazardConditions)) throw new PublisherError('format', `特報縣市結構不符 ${shape(loc)}`);
+    if (isRecord(loc.hazardConditions) && !('hazards' in loc.hazardConditions) && Object.keys(loc.hazardConditions).length > 0) throw new PublisherError('format', `特報內容鍵名不符 ${shape(loc.hazardConditions)}`);
     const hazards = isRecord(loc.hazardConditions) ? loc.hazardConditions.hazards : undefined;
-    if (loc.hazardConditions === null || hazards === undefined || hazards === null) continue; // 這個縣市目前沒有特報
+    if (hazards === undefined || hazards === null) continue; // 這個縣市目前沒有特報
     for (const h of Array.isArray(hazards) ? hazards : [hazards]) {
       const info = isRecord(h) ? h.info : undefined;
       const valid = isRecord(h) ? h.validTime : undefined;
@@ -132,7 +145,7 @@ export async function runOutlook(o: { apiKey: string; outDir: string; fetchImpl:
   const now = o.now ?? (() => new Date());
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const dir = path.join(o.outDir, OUTPUT_SUBDIR);
-  await mkdir(dir, { recursive: true });
+  await mkdir(dir, { recursive: true }).catch(() => undefined); // 建不起來，寫入時會記下來
   const file = path.join(dir, OUTLOOK_FILE);
   let previous: Outlook | undefined;
   try {
@@ -150,15 +163,30 @@ export async function runOutlook(o: { apiKey: string; outDir: string; fetchImpl:
       return undefined;
     }
   };
-  const counties = await half(WEEK_COUNTRY_DATASET_ID, (p) => readWeek(p, now()));
-  const items = await half(WARNING_DATASET_ID, readWarnings);
+  // 各半在自己這一步就驗到 App 讀得懂為止：一半超界或結構錯，只讓那一半沿用上一版
   const fetchedAt = now().toISOString();
+  const counties = await half(WEEK_COUNTRY_DATASET_ID, (p) => {
+    const read = readWeek(p, now(), previous?.forecast?.counties);
+    parseOutlook({ format: OUTLOOK_FORMAT, source: 'cwa', forecast: { fetchedAt, counties: read }, warnings: null });
+    return read;
+  });
+  const items = await half(WARNING_DATASET_ID, (p) => {
+    const read = readWarnings(p);
+    parseOutlook({ format: OUTLOOK_FORMAT, source: 'cwa', forecast: null, warnings: { fetchedAt, items: read } });
+    return read;
+  });
   const next: Outlook = {
     format: OUTLOOK_FORMAT,
     source: 'cwa',
     forecast: counties ? { fetchedAt, counties } : (previous?.forecast ?? null),
     warnings: items ? { fetchedAt, items } : (previous?.warnings ?? null),
   };
-  if (counties || items) await atomicWrite(file, `${JSON.stringify(parseOutlook(next))}\n`);
+  if (!counties && !items) return { forecast: false, warnings: false, details };
+  try {
+    await atomicWrite(file, `${JSON.stringify(parseOutlook(next))}\n`);
+  } catch (error) {
+    // 寫不進去：上一版原封不動；只影響提醒，不讓整個天氣排程失敗
+    return { forecast: false, warnings: false, details: [...details, error instanceof PublisherError ? error.message : '寫入失敗'] };
+  }
   return { forecast: counties !== undefined, warnings: items !== undefined, details };
 }

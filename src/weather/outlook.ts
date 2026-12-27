@@ -19,6 +19,7 @@ export interface OutlookDay {
 }
 export interface OutlookCounty {
   code: string;
+  /** 依日期排：最多前兩天（只供比較降了幾度）＋今天起一週 */
   days: OutlookDay[];
 }
 export interface OutlookWarning {
@@ -98,7 +99,7 @@ export function parseOutlook(value: unknown): Outlook {
         if (seen.has(id)) fail('縣市重複');
         seen.add(id);
         let last = '';
-        const days = list(county.days, 'days', 8).map((d): OutlookDay => {
+        const days = list(county.days, 'days', 10).map((d): OutlookDay => {
           const day = record(d, '日', ['date', 'min', 'max', 'rain']);
           if (typeof day.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day.date) || Number.isNaN(Date.parse(day.date)) || day.date <= last) return fail('日期不對或沒有照順序');
           last = day.date;
@@ -187,24 +188,32 @@ interface Finding {
 const mean = (d: OutlookDay): number => (d.min + d.max) / 2;
 const next = (a: string, b: string): number => Math.round((Date.parse(b) - Date.parse(a)) / DAY);
 
-/** 一個縣市未來一週值得提醒的事 */
+/** 一個縣市未來一週值得提醒的事。days 可以帶著前兩天：只拿來比「降了幾度」，不會提醒已經過去的日子 */
 export function findings(days: readonly OutlookDay[], today: string): Finding[] {
   const week = days.filter((d) => d.date >= today && next(today, d.date) < 7);
-  const out: Finding[] = [];
-  // 突然變冷：兩天內平均掉 6 度以上，而且真的會冷；從「開始變冷」那天講起，最低溫取之後兩天內最低的
-  let cold: Finding | undefined;
-  for (const [j, d] of week.entries()) {
-    const before = week.slice(0, j).filter((b) => next(b.date, d.date) <= 2);
-    const drop = Math.max(0, ...before.map((b) => mean(b) - mean(d)));
+  // 變冷：很冷（最低 10 度以下）或突然變冷（兩天內平均掉 6 度以上、而且真的會冷）。
+  // 冷的日子接著來（中間最多回暖一天）算同一波，整波只講一次、最低溫取整波最低的；
+  // 但一般的冷之後又出現驟降，另算一件，才不會漏掉「後天掉 9 度」。
+  const colds: Finding[] = [];
+  const coldDays = new Set<string>();
+  let wave: { lastDay: string; sudden: boolean } | undefined;
+  for (const d of week) {
+    const drop = Math.max(0, ...days.filter((b) => b.date < d.date && next(b.date, d.date) <= 2).map((b) => mean(b) - mean(d)));
     const sudden = drop >= DROP_MEAN && d.min <= DROP_BELOW;
     if (!sudden && d.min > COLD_MIN) continue;
-    const spell = week.slice(j).filter((x) => next(d.date, x.date) <= 2);
-    cold = { kind: 'cold', date: d.date, value: Math.min(...spell.map((x) => x.min)), ...(sudden ? { drop: Math.round(drop) } : {}) };
-    break;
+    coldDays.add(d.date);
+    if (wave && next(wave.lastDay, d.date) <= 2 && (wave.sudden || !sudden)) {
+      const now = colds[colds.length - 1];
+      now.value = Math.min(now.value, d.min);
+      wave.lastDay = d.date;
+      continue;
+    }
+    colds.push({ kind: 'cold', date: d.date, value: d.min, ...(sudden ? { drop: Math.round(drop) } : {}) });
+    wave = { lastDay: d.date, sudden };
   }
-  if (cold) out.push(cold);
-  const hot = week.find((d) => d.max >= HOT_MAX);
-  if (hot) out.push({ kind: 'heat', date: hot.date, value: Math.max(...week.map((d) => d.max)) });
+  const out: Finding[] = [...colds];
+  const hot = week.filter((d) => d.max >= HOT_MAX);
+  if (hot.length > 0) out.push({ kind: 'heat', date: hot[0].date, value: Math.max(...hot.map((d) => d.max)) });
   for (let i = 0; i < week.length; i++) {
     let n = 0;
     while (week[i + n]?.rain !== undefined && (week[i + n].rain as number) >= RAINY && next(week[i].date, week[i + n].date) === n) n += 1;
@@ -213,30 +222,40 @@ export function findings(days: readonly OutlookDay[], today: string): Finding[] 
       break;
     }
   }
-  if (!cold) {
-    const swing = week.find((d) => d.max - d.min >= SWING);
-    if (swing) out.push({ kind: 'swing', date: swing.date, value: Math.round(swing.max - swing.min) });
-  }
+  // 早晚溫差大：那一天本身已經講過變冷就不用再講，其他天照常提醒
+  const swing = week.find((d) => d.max - d.min >= SWING && !coldDays.has(d.date));
+  if (swing) out.push({ kind: 'swing', date: swing.date, value: Math.round(swing.max - swing.min) });
   return out;
 }
 
-function sentence(where: string, f: Finding, today: string): string {
-  const when = dayName(f.date, today);
-  const deg = Math.round(f.value);
-  if (f.kind === 'cold') return `${when}起${where}${f.drop ? '明顯變冷' : '很冷'}，最低約 ${deg} 度${f.drop ? `，比前兩天低 ${f.drop} 度左右` : ''}`;
-  if (f.kind === 'heat') return `${when}起${where}很熱，最高約 ${deg} 度`;
-  if (f.kind === 'rain') return `${when}起${where}連續 ${deg} 天容易下雨`;
-  return `${when}${where}早晚溫差大，差 ${deg} 度左右`;
+/** 一個數字，或幾個縣市的範圍（「9～14」） */
+const span = (values: readonly number[]): string => {
+  const [lo, hi] = [Math.round(Math.min(...values)), Math.round(Math.max(...values))];
+  return lo === hi ? `${lo}` : `${lo}～${hi}`;
+};
+
+/** 同一天開始、同一種情況的一個或幾個縣市 → 一句話；幾個縣市的數字不同就寫範圍，不拿一個縣市的數字代表全部 */
+function sentence(where: string, group: readonly Finding[], today: string): string {
+  const { kind, date } = group[0];
+  const when = dayName(date, today);
+  const value = span(group.map((f) => f.value));
+  if (kind === 'cold') {
+    const drops = group.flatMap((f) => (f.drop === undefined ? [] : [f.drop]));
+    return `${when}起${where}${drops.length > 0 ? '明顯變冷' : '很冷'}，最低約 ${value} 度${drops.length > 0 ? `，比前兩天低 ${span(drops)} 度左右` : ''}`;
+  }
+  if (kind === 'heat') return `${when}起${where}很熱，最高約 ${value} 度`;
+  if (kind === 'rain') return `${when}起${where}連續 ${value} 天容易下雨`;
+  return `${when}${where}早晚溫差大，差 ${value} 度左右`;
 }
 
-/** 還在有效時間內、資料也夠新的警特報（同縣市同名只留一筆） */
+/** 已經生效、還沒到期、資料也夠新的警特報（先篩有效再去重：同縣市同名只留一筆） */
 export function activeWarnings(o: Outlook, nowIso: string): OutlookWarning[] {
   const now = Date.parse(nowIso);
   if (!o.warnings || now - Date.parse(o.warnings.fetchedAt) > WARNINGS_USABLE_MS) return [];
   const seen = new Set<string>();
   return o.warnings.items.filter((w) => {
     const key = `${w.code}${w.name}`;
-    if (Date.parse(w.end) <= now || seen.has(key)) return false;
+    if (Date.parse(w.start) > now || Date.parse(w.end) <= now || seen.has(key)) return false;
     seen.add(key);
     return true;
   });
@@ -252,28 +271,36 @@ export function countyNotices(o: Outlook, countyCode: string, nowIso: string): C
   const today = taipeiDay(Date.parse(nowIso));
   const warned = activeWarnings(o, nowIso).filter((w) => w.code === countyCode).map((w): CareNotice => ({ kind: 'warning', title: `${name}：${w.name}`, care: warningCare(w.name) }));
   const days = usable(o, nowIso).find((c) => c.code === countyCode)?.days ?? [];
-  const found = findings(days, today).map((f): CareNotice => ({ kind: f.kind, title: sentence(name, f, today), care: CARE[f.kind] }));
+  const found = findings(days, today).map((f): CareNotice => ({ kind: f.kind, title: sentence(name, [f], today), care: CARE[f.kind] }));
   return [...warned, ...found];
 }
 
-/** 沒選地區的人：講全臺灣。同一件事至少要有三個本島縣市才講，免得一直提醒 */
+/** 沒選地區的人：講全臺灣。同一件事至少要有三個本島縣市才講（警特報也一樣，颱風警報除外），免得一直提醒；
+ *  不同縣市的情況、日期不混在一起：只用「同一種情況、同一天開始」的那幾個縣市，數字不同就寫範圍 */
 export function islandNotices(o: Outlook, nowIso: string): CareNotice[] {
   const today = taipeiDay(Date.parse(nowIso));
   const out: CareNotice[] = [];
-  const byName = new Map<string, string[]>();
-  for (const w of activeWarnings(o, nowIso)) byName.set(w.name, [...(byName.get(w.name) ?? []), OUTLOOK_COUNTIES[w.code][0]]);
-  for (const [name, where] of byName) out.push({ kind: 'warning', title: `${name}：${where.length > 4 ? `${where.slice(0, 4).join('、')}等 ${where.length} 個縣市` : where.join('、')}`, care: warningCare(name) });
+  const byName = new Map<string, Set<string>>();
+  for (const w of activeWarnings(o, nowIso)) {
+    if (OUTLOOK_COUNTIES[w.code][1] === '離島') continue;
+    byName.set(w.name, (byName.get(w.name) ?? new Set<string>()).add(OUTLOOK_COUNTIES[w.code][0]));
+  }
+  for (const [name, set] of byName) {
+    if (set.size < 3 && !name.includes('颱風')) continue; // 颱風警報影響生命安全：一個縣市就講
+    const where = [...set];
+    out.push({ kind: 'warning', title: `${name}：${where.length > 4 ? `${where.slice(0, 4).join('、')}等 ${where.length} 個縣市` : where.join('、')}`, care: warningCare(name) });
+  }
   const all = usable(o, nowIso).filter((c) => OUTLOOK_COUNTIES[c.code][1] !== '離島').flatMap((c) => findings(c.days, today).map((f) => ({ f, area: OUTLOOK_COUNTIES[c.code][1] })));
-  for (const kind of ['cold', 'heat', 'rain', 'swing'] as const) {
-    const hits = all.filter((x) => x.f.kind === kind);
-    if (hits.length < 3 || (kind === 'swing' && out.some((n) => n.kind === 'cold'))) continue;
-    const first = hits.reduce((a, b) => (b.f.date < a.f.date ? b : a)).f;
-    const areas = AREAS.filter((a) => hits.some((h) => h.area === a));
-    const where = areas.length === AREAS.length ? '全臺各地' : areas.join('、');
-    const values = hits.map((h) => h.f.value);
-    const drops = hits.map((h) => h.f.drop ?? 0);
-    const f: Finding = { kind, date: first.date, value: kind === 'cold' ? Math.min(...values) : Math.max(...values), ...(Math.max(...drops) > 0 ? { drop: Math.max(...drops) } : {}) };
-    out.push({ kind, title: sentence(where, f, today), care: CARE[kind] });
+  // 每一種情況各自分組、各自數縣市：突然變冷、很冷、很熱、連日下雨、溫差大
+  const kinds: ((f: Finding) => boolean)[] = [(f) => f.kind === 'cold' && f.drop !== undefined, (f) => f.kind === 'cold' && f.drop === undefined, (f) => f.kind === 'heat', (f) => f.kind === 'rain', (f) => f.kind === 'swing'];
+  for (const is of kinds) {
+    const byDate = new Map<string, typeof all>();
+    for (const h of all.filter((x) => is(x.f))) byDate.set(h.f.date, [...(byDate.get(h.f.date) ?? []), h]);
+    const group = [...byDate.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).find(([, g]) => g.length >= 3)?.[1];
+    if (!group) continue;
+    const areas = AREAS.filter((a) => group.some((h) => h.area === a));
+    const { kind } = group[0].f;
+    out.push({ kind, title: sentence(areas.length === AREAS.length ? '全臺各地' : areas.join('、'), group.map((h) => h.f), today), care: CARE[kind as keyof typeof CARE] });
   }
   return out;
 }

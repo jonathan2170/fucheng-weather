@@ -84,7 +84,7 @@
 
 | 欄位 | 來源 | 彙整 |
 |---|---|---|
-| `forecast.counties[].days[].min`／`max` | `F-D0047-091`（臺灣未來一週，縣市）的 最低溫度 `MinTemperature`／最高溫度 `MaxTemperature` | 每 12 小時一段；跨夜那段的最低溫算在結束的那天，最高溫只看 18 時以前開始的 |
+| `forecast.counties[].days[].min`／`max` | `F-D0047-091`（臺灣未來一週，縣市）的 最低溫度 `MinTemperature`／最高溫度 `MaxTemperature` | 每 12 小時一段；跨夜那段的最低溫算在結束的那天，最高溫只看 18 時以前開始的。晚上更新時今天的白天已經不在資料裡，用上一版的今天補；另外留上一版的前兩天供比較降了幾度 |
 | `days[].rain` | 同上，12小時降雨機率 `ProbabilityOfPrecipitation`（只有前幾天有） | 當天最大；要素不存在就省略 |
 | `warnings.items[]` | `W-C0033-001`（各縣市目前的警特報）`records.location[].hazardConditions.hazards[].{info.phenomena,info.significance,validTime}` | 名稱＝現象＋「特報／警報」；時間沒有時區時照臺灣時間 |
 
