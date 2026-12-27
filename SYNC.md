@@ -2,7 +2,7 @@
 
 來源：jonathan2170/fucheng-life @ 86bf034ab8d3265cfee6ff271ac50ac1ad5d78e3（life #196 氣候 Maximum／Minimum 視為月平均＋寫入鎖（#174）；本次更新 cli／climate／config／FIELD-MAP，新增 lock.ts，其餘檔案比對後無差異）
 
-2026-12-27 加「未來一週提醒」：來源 fucheng-life @ 6ed61f5170da6a1343b8a8bdc376add758c3f9c1（分支 `claude/weather-care`），新增 `outlook.ts` 兩個檔，更新 cli／config／publish／FIELD-MAP。
+2026-12-27 加「未來一週提醒」：來源 fucheng-life @ 70a5442fb58bbf3e2f21ea36d695a876335d0c4b（分支 `claude/weather-care`），新增 `outlook.ts` 兩個檔，更新 cli／config／publish／FIELD-MAP。
 
 下列檔案自來源複製，只改了相對 import 的副檔名（補 `.ts`）。來源更新時以同樣方式重新複製，並更新本表。
 
@@ -11,18 +11,18 @@
 | `tools/weather-publisher/cli.ts` | `e23d5d4511ba993a…` |
 | `tools/weather-publisher/build.ts` | `b9863c6a7fe065d2…` |
 | `tools/weather-publisher/climate.ts` | `950e16c6c9b832d8…` |
-| `tools/weather-publisher/config.ts` | `e02c18112eb867b5…` |
+| `tools/weather-publisher/config.ts` | `677e7dea681c46cc…` |
 | `tools/weather-publisher/cwa.ts` | `548886618ed4073f…` |
 | `tools/weather-publisher/publish.ts` | `94a9b00561426e34…` |
-| `tools/weather-publisher/FIELD-MAP.md` | `c50b6f5f19ed6411…` |
+| `tools/weather-publisher/FIELD-MAP.md` | `ebc01645e7c649b1…` |
 | `tools/weather-publisher/MIGRATION.md` | `75d939d694c94bf1…` |
 | `tools/weather-publisher/README.md` | `d6aa5576ae6e907a…` |
 | `src/weather/config.ts` | `d3632d09f9e53452…` |
 | `src/weather/county-file.ts` | `c9499da0a436c271…` |
 | `src/weather/climate-normals.ts` | `9d44ba38773aa93a…` |
 | `src/weather/regions-data.json` | `45541a473d410fae…` |
-| `tools/weather-publisher/outlook.ts` | `0f965a3e8f3d54ef…` |
-| `src/weather/outlook.ts` | `1c3d511063eee897…` |
+| `tools/weather-publisher/outlook.ts` | `0e23a44df0e05a5f…` |
+| `src/weather/outlook.ts` | `fa75383a6b3bfa84…` |
 
 ## Podcast（life #197／#201）
 

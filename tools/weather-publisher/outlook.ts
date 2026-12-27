@@ -12,7 +12,7 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { OUTLOOK_COUNTIES, OUTLOOK_FORMAT, parseOutlook, parseOutlookText, WARNING_NAME, type Outlook, type OutlookCounty, type OutlookDay, type OutlookWarning } from '../../src/weather/outlook.ts';
-import { OUTPUT_SUBDIR, OUTLOOK_FILE, PAUSE_BETWEEN_REQUESTS_MS, WARNING_DATASET_ID, WEEK_COUNTRY_DATASET_ID } from './config.ts';
+import { OUTPUT_SUBDIR, OUTLOOK_FILE, OUTLOOK_PARTS_FILE, PAUSE_BETWEEN_REQUESTS_MS, WARNING_DATASET_ID, WEEK_COUNTRY_DATASET_ID } from './config.ts';
 import { PublisherError, readDataset, taipeiDate, type Point } from './cwa.ts';
 import { atomicWrite, fetchDataset, redact, type FetchLike } from './publish.ts';
 
@@ -27,30 +27,46 @@ const RAIN = { rain: { name: '12小時降雨機率', key: 'ProbabilityOfPrecipit
 /** 資料集裡全國那一層的名稱（公開文件寫「臺灣」；兩種寫法都收） */
 const COUNTRY_NAMES = ['臺灣', '台灣'];
 
-const values = (points: Point[], where: string, dateOf: (p: Point) => number): Map<string, number[]> => {
-  const out = new Map<string, number[]>();
-  for (const p of points) {
-    if (p.raw === null) continue;
+/** 一段預報 [開始, 結束, 值]（毫秒）；一個縣市的三種要素 */
+type Part = [start: number, end: number, value: number];
+interface CountyParts {
+  max: Part[];
+  min: Part[];
+  rain: Part[];
+}
+export type Parts = Record<string, CountyParts>;
+const PARTS_FORMAT = 'fucheng-outlook-parts/1';
+
+const toParts = (points: readonly Point[], where: string): Part[] =>
+  points.flatMap((p): Part[] => {
+    if (p.raw === null) return [];
     if (!/^-?\d+(\.\d+)?$/.test(p.raw)) throw new PublisherError('format', `${where} 出現非數字的值`);
-    const date = taipeiDate(dateOf(p));
-    out.set(date, [...(out.get(date) ?? []), Number(p.raw)]);
-  }
-  return out;
-};
+    return [[p.start, p.end, Number(p.raw)]];
+  });
 
 /**
- * 每 12 小時一段 → 每天最低、最高：最低溫多半在清晨，跨夜那一段算在結束的那天；最高溫算在開始的那天。
- * 晚上更新時資料集已經沒有今天白天那一段：缺的欄位用上一版裡今天那一天（old）補，新拿到的（例如今晚的降雨機率）照用。
+ * 新預報＋已經過去的時段。begins：這次溫度預報從什麼時候開始（三種要素共用；降雨機率這次缺了，舊的未來時段也不會留下來冒充新的）。
+ * 氣象署只給「現在以後」的時段，所以：
+ * - 還在新預報裡的時間一律用新的（上修、下修都照新的）；
+ * - 新預報開始之前就結束的舊時段照留（例如昨晚到今早那一段的最低溫、晚上更新時今天的白天）；
+ * - 舊時段跨過新預報開始的時間（例如中午更新，舊的是 06–18）：分不出是已經過去還是被修正的，不留。
+ *   所以中午以後，今天那一天只看剩下的時段。
  */
-export function weekDays(max: Point[], min: Point[], rain: Point[], where: string, old?: OutlookDay): OutlookDay[] {
-  const highs = values(max.filter((p) => new Date(p.start + 8 * HOUR).getUTCHours() < 18), `${where} 最高溫度`, (p) => p.start);
-  const lows = values(min, `${where} 最低溫度`, (p) => p.end - 1);
-  const rains = values(rain, `${where} 降雨機率`, (p) => p.start);
-  if (old) {
-    if (!highs.has(old.date)) highs.set(old.date, [old.max]);
-    lows.set(old.date, [...(lows.get(old.date) ?? []), old.min]);
-    if (old.rain !== undefined) rains.set(old.date, [...(rains.get(old.date) ?? []), old.rain]);
-  }
+export function mergeParts(old: readonly Part[], fresh: readonly Point[], where: string, from: number, begins: number): Part[] {
+  const past = old.filter(([, end]) => end > from && end <= begins);
+  return [...past, ...toParts(fresh, where)];
+}
+
+/** 時段 → 每天最低、最高：跨夜那一段的最低溫算在結束的那天；最高溫、降雨機率算在開始的那天（最高溫不看晚上那段） */
+export function daysOf(parts: CountyParts): OutlookDay[] {
+  const by = (list: readonly Part[], at: (p: Part) => number) => {
+    const out = new Map<string, number[]>();
+    for (const p of list) out.set(taipeiDate(at(p)), [...(out.get(taipeiDate(at(p))) ?? []), p[2]]);
+    return out;
+  };
+  const highs = by(parts.max.filter((p) => new Date(p[0] + 8 * HOUR).getUTCHours() < 18), (p) => p[0]);
+  const lows = by(parts.min, (p) => p[1] - 1);
+  const rains = by(parts.rain, (p) => p[0]);
   return [...highs.keys()].filter((d) => lows.has(d)).sort().map((date) => {
     const hi = Math.max(...(highs.get(date) as number[]));
     const lo = Math.min(...(lows.get(date) as number[]));
@@ -64,8 +80,8 @@ const codeOf = (name: string): string | undefined => {
   return Object.keys(OUTLOOK_COUNTIES).find((c) => OUTLOOK_COUNTIES[c][0] === plain);
 };
 
-/** previous：上一版的預報。拿它的前兩天（隔天早上才比得出降了幾度）和今天（晚上更新時補白天） */
-export function readWeek(payload: unknown, now: Date, previous?: readonly OutlookCounty[]): OutlookCounty[] {
+/** old：上一次留下的時段。結果帶前兩天（隔天早上才比得出降了幾度）＋今天起一週 */
+export function mergeWeek(payload: unknown, now: Date, old: Parts = {}): { counties: OutlookCounty[]; parts: Parts } {
   const country = COUNTRY_NAMES.find((n) => (payload as { records?: { Locations?: { LocationsName?: unknown }[] } })?.records?.Locations?.[0]?.LocationsName === n) ?? COUNTRY_NAMES[0];
   const temps = readDataset(payload, country, SPECS);
   let rains: ReturnType<typeof readDataset> | undefined;
@@ -75,18 +91,30 @@ export function readWeek(payload: unknown, now: Date, previous?: readonly Outloo
     // 降雨機率是選填：名稱不同或缺少時不影響溫度
   }
   const today = taipeiDate(now.getTime());
-  const out: OutlookCounty[] = [];
+  const from = Date.parse(`${today}T00:00:00+08:00`) - 2 * 24 * HOUR;
+  const counties: OutlookCounty[] = [];
+  const parts: Parts = {};
   for (const [name, el] of temps) {
     const code = codeOf(name);
     if (!code) continue;
-    const kept = previous?.find((c) => c.code === code)?.days ?? [];
-    const days = weekDays(el.get('max') ?? [], el.get('min') ?? [], rains?.get(name)?.get('rain') ?? [], name, kept.find((d) => d.date === today)).filter((d) => d.date >= today).slice(0, 8);
-    if (days.length < MIN_DAYS) throw new PublisherError('coverage', `${name} 只有 ${days.length} 天一週預報`);
-    out.push({ code, days: [...kept.filter((d) => d.date < today && Date.parse(today) - Date.parse(d.date) <= 2 * 24 * HOUR), ...days] });
+    const kept = old[code] ?? { max: [], min: [], rain: [] };
+    const begins = Math.min(...[...(el.get('max') ?? []), ...(el.get('min') ?? [])].map((p) => p.start));
+    const mine: CountyParts = {
+      max: mergeParts(kept.max, el.get('max') ?? [], `${name} 最高溫度`, from, begins),
+      min: mergeParts(kept.min, el.get('min') ?? [], `${name} 最低溫度`, from, begins),
+      rain: mergeParts(kept.rain, rains?.get(name)?.get('rain') ?? [], `${name} 降雨機率`, from, begins),
+    };
+    const days = daysOf(mine).filter((d) => Date.parse(`${d.date}T00:00:00+08:00`) >= from).slice(0, 10);
+    const ahead = days.filter((d) => d.date >= today).length;
+    if (ahead < MIN_DAYS) throw new PublisherError('coverage', `${name} 只有 ${ahead} 天一週預報`);
+    counties.push({ code, days });
+    parts[code] = mine;
   }
-  if (out.length !== Object.keys(OUTLOOK_COUNTIES).length) throw new PublisherError('mismatch', `一週預報只有 ${out.length} 個縣市`);
-  return out.sort((a, b) => (a.code < b.code ? -1 : 1));
+  if (counties.length !== Object.keys(OUTLOOK_COUNTIES).length) throw new PublisherError('mismatch', `一週預報只有 ${counties.length} 個縣市`);
+  return { counties: counties.sort((a, b) => (a.code < b.code ? -1 : 1)), parts };
 }
+
+export const readWeek = (payload: unknown, now: Date): OutlookCounty[] => mergeWeek(payload, now).counties;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 /** 只有鍵名、沒有值的結構（對不上時印在記錄裡，下次照它改） */
@@ -110,12 +138,13 @@ export function readWarnings(payload: unknown): OutlookWarning[] {
     throw new PublisherError('format', `特報結構不符 ${shape(payload)}`);
   }
   const out: OutlookWarning[] = [];
-  let counties = 0;
+  const counties = new Set<string>();
   for (const loc of payload.records.location as unknown[]) {
     if (!isRecord(loc) || typeof loc.locationName !== 'string' || !('hazardConditions' in loc)) throw new PublisherError('format', `特報縣市結構不符 ${shape(loc)}`);
     const code = codeOf(loc.locationName);
     if (!code) continue;
-    counties += 1;
+    if (counties.has(code)) throw new PublisherError('mismatch', `特報縣市重複：${loc.locationName}`);
+    counties.add(code);
     // 只認得已知的「沒有特報」寫法：null、{}、{hazards: null 或 []}；其他沒看過的結構（例如鍵名改了）拒絕，免得把有特報當成沒有
     if (loc.hazardConditions !== null && !isRecord(loc.hazardConditions)) throw new PublisherError('format', `特報縣市結構不符 ${shape(loc)}`);
     if (isRecord(loc.hazardConditions) && !('hazards' in loc.hazardConditions) && Object.keys(loc.hazardConditions).length > 0) throw new PublisherError('format', `特報內容鍵名不符 ${shape(loc.hazardConditions)}`);
@@ -130,8 +159,23 @@ export function readWarnings(payload: unknown): OutlookWarning[] {
       out.push({ code, name, start: taiwanTime(valid.startTime), end: taiwanTime(valid.endTime) });
     }
   }
-  if (counties !== Object.keys(OUTLOOK_COUNTIES).length) throw new PublisherError('mismatch', `特報只有 ${counties} 個縣市`);
+  if (counties.size !== Object.keys(OUTLOOK_COUNTIES).length) throw new PublisherError('mismatch', `特報只有 ${counties.size} 個縣市`);
   return out;
+}
+
+/** 上一次留下的時段；沒有或讀不懂就當作沒有（只少了過去的時段，不影響這次的預報） */
+export function parseParts(text: string): Parts {
+  try {
+    const row = JSON.parse(text) as unknown;
+    if (!isRecord(row) || row.format !== PARTS_FORMAT || !isRecord(row.counties)) return {};
+    const list = (v: unknown): Part[] => {
+      if (!Array.isArray(v) || v.length > 60 || !v.every((p) => Array.isArray(p) && p.length === 3 && p.every((x) => typeof x === 'number' && Number.isFinite(x)))) throw new Error('時段格式不符');
+      return v as Part[];
+    };
+    return Object.fromEntries(Object.entries(row.counties).map(([code, c]) => [code, { max: list((c as CountyParts).max), min: list((c as CountyParts).min), rain: list((c as CountyParts).rain) }]));
+  } catch {
+    return {};
+  }
 }
 
 export interface OutlookReport {
@@ -165,11 +209,14 @@ export async function runOutlook(o: { apiKey: string; outDir: string; fetchImpl:
   };
   // 各半在自己這一步就驗到 App 讀得懂為止：一半超界或結構錯，只讓那一半沿用上一版
   const fetchedAt = now().toISOString();
-  const counties = await half(WEEK_COUNTRY_DATASET_ID, (p) => {
-    const read = readWeek(p, now(), previous?.forecast?.counties);
-    parseOutlook({ format: OUTLOOK_FORMAT, source: 'cwa', forecast: { fetchedAt, counties: read }, warnings: null });
+  const partsFile = path.join(dir, OUTLOOK_PARTS_FILE);
+  const oldParts = parseParts(await readFile(partsFile, 'utf8').catch(() => ''));
+  const merged = await half(WEEK_COUNTRY_DATASET_ID, (p) => {
+    const read = mergeWeek(p, now(), oldParts);
+    parseOutlook({ format: OUTLOOK_FORMAT, source: 'cwa', forecast: { fetchedAt, counties: read.counties }, warnings: null });
     return read;
   });
+  const counties = merged?.counties;
   const items = await half(WARNING_DATASET_ID, (p) => {
     const read = readWarnings(p);
     parseOutlook({ format: OUTLOOK_FORMAT, source: 'cwa', forecast: null, warnings: { fetchedAt, items: read } });
@@ -187,6 +234,10 @@ export async function runOutlook(o: { apiKey: string; outDir: string; fetchImpl:
   } catch (error) {
     // 寫不進去：上一版原封不動；只影響提醒，不讓整個天氣排程失敗
     return { forecast: false, warnings: false, details: [...details, error instanceof PublisherError ? error.message : '寫入失敗'] };
+  }
+  if (merged) {
+    // App 讀的那份已經寫好；時段檔寫不進去只影響下一次接續過去的時段，另外記下來
+    await atomicWrite(partsFile, `${JSON.stringify({ format: PARTS_FORMAT, counties: merged.parts })}\n`).catch((error: unknown) => details.push(`時段檔：${error instanceof PublisherError ? error.message : '寫入失敗'}`));
   }
   return { forecast: counties !== undefined, warnings: items !== undefined, details };
 }
