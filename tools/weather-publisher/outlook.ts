@@ -64,7 +64,9 @@ export function daysOf(parts: CountyParts): OutlookDay[] {
     for (const p of list) out.set(taipeiDate(at(p)), [...(out.get(taipeiDate(at(p))) ?? []), p[2]]);
     return out;
   };
-  const highs = by(parts.max.filter((p) => new Date(p[0] + 8 * HOUR).getUTCHours() < 18), (p) => p[0]);
+  // 半夜抓檔時第一段是 00–06：那是前一天的餘溫，不算今天的最高溫（不然白天變冷的那天會被低估）
+  const day = (p: Part) => new Date(p[0] + 8 * HOUR).getUTCHours();
+  const highs = by(parts.max.filter((p) => day(p) >= 6 && day(p) < 18), (p) => p[0]);
   const lows = by(parts.min, (p) => p[1] - 1);
   const rains = by(parts.rain, (p) => p[0]);
   return [...highs.keys()].filter((d) => lows.has(d)).sort().map((date) => {
